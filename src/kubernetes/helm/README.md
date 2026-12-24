@@ -10,13 +10,19 @@ This Helm chart deploys the CinemaAbyss application on a Kubernetes cluster.
 
 ## Installing the Chart
 
-To install the chart with the release name `cinemaabyss`:
+The chart needs the base64-encoded `.dockerconfigjson` value for the GHCR pull
+secret. It is intentionally empty in `values.yaml`; keep the real value outside
+git and pass it at install time:
 
 ```bash
-helm install cinemaabyss ./cinemaabyss
+helm install cinemaabyss src/kubernetes/helm \
+  --namespace cinemaabyss --create-namespace \
+  --set-file imagePullSecrets.dockerconfigjson=/path/to/dockerconfigjson.b64
 ```
 
-The command deploys CinemaAbyss on the Kubernetes cluster with default configuration. The [Parameters](#parameters) section lists the parameters that can be configured during installation.
+The command deploys CinemaAbyss on the Kubernetes cluster with default
+configuration. The [Parameters](#parameters) section lists the parameters that
+can be configured during installation.
 
 ## Uninstalling the Chart
 
@@ -60,7 +66,7 @@ helm uninstall cinemaabyss
 | Name                           | Description                                     | Value           |
 |--------------------------------|-------------------------------------------------|-----------------|
 | `monolith.enabled`             | Enable monolith deployment                      | `true`          |
-| `monolith.image.repository`    | Monolith image repository                       | `ghcr.io/db-exp/cinemaabysstest/monolith` |
+| `monolith.image.repository`    | Monolith image repository                       | `ghcr.io/malinichev/architecture-pro-cinemaabyss/monolith` |
 | `monolith.image.tag`           | Monolith image tag                              | `latest`        |
 | `monolith.image.pullPolicy`    | Monolith image pull policy                      | `Always`        |
 | `monolith.replicas`            | Number of monolith replicas                     | `1`             |
@@ -77,7 +83,7 @@ helm uninstall cinemaabyss
 | Name                           | Description                                     | Value           |
 |--------------------------------|-------------------------------------------------|-----------------|
 | `proxyService.enabled`         | Enable proxy service deployment                 | `true`          |
-| `proxyService.image.repository`| Proxy service image repository                  | `ghcr.io/db-exp/cinemaabysstest/proxy-service` |
+| `proxyService.image.repository`| Proxy service image repository                  | `ghcr.io/malinichev/architecture-pro-cinemaabyss/proxy-service` |
 | `proxyService.image.tag`       | Proxy service image tag                         | `latest`        |
 | `proxyService.image.pullPolicy`| Proxy service image pull policy                 | `Always`        |
 | `proxyService.replicas`        | Number of proxy service replicas                | `1`             |
@@ -94,7 +100,7 @@ helm uninstall cinemaabyss
 | Name                           | Description                                     | Value           |
 |--------------------------------|-------------------------------------------------|-----------------|
 | `moviesService.enabled`        | Enable movies service deployment                | `true`          |
-| `moviesService.image.repository`| Movies service image repository                | `ghcr.io/db-exp/cinemaabysstest/movies-service` |
+| `moviesService.image.repository`| Movies service image repository                | `ghcr.io/malinichev/architecture-pro-cinemaabyss/movies-service` |
 | `moviesService.image.tag`      | Movies service image tag                        | `latest`        |
 | `moviesService.image.pullPolicy`| Movies service image pull policy               | `Always`        |
 | `moviesService.replicas`       | Number of movies service replicas               | `1`             |
@@ -111,7 +117,7 @@ helm uninstall cinemaabyss
 | Name                           | Description                                     | Value           |
 |--------------------------------|-------------------------------------------------|-----------------|
 | `eventsService.enabled`        | Enable events service deployment                | `true`          |
-| `eventsService.image.repository`| Events service image repository                | `ghcr.io/db-exp/cinemaabysstest/events-service` |
+| `eventsService.image.repository`| Events service image repository                | `ghcr.io/malinichev/architecture-pro-cinemaabyss/events-service` |
 | `eventsService.image.tag`      | Events service image tag                        | `latest`        |
 | `eventsService.image.pullPolicy`| Events service image pull policy               | `Always`        |
 | `eventsService.replicas`       | Number of events service replicas               | `1`             |
@@ -192,4 +198,19 @@ The chart mounts a Persistent Volume for PostgreSQL, Kafka, and Zookeeper. The v
 
 ## Image Pull Secrets
 
-The chart includes a secret for pulling images from private registries. The secret is created using the value provided in `imagePullSecrets.dockerconfigjson`.
+The chart renders the `dockerconfigjson` Secret only when
+`imagePullSecrets.dockerconfigjson` is set. The repository contains an empty
+value; do not commit a real token or a populated Secret. To create the Secret
+manually and pass its value to the chart:
+
+```bash
+kubectl create secret docker-registry dockerconfigjson \
+  --namespace cinemaabyss --docker-server=ghcr.io \
+  --docker-username=<github-username> \
+  --docker-password="$GHCR_READ_PACKAGES_TOKEN" \
+  --dry-run=client -o jsonpath='{.data.\.dockerconfigjson}' > /tmp/dockerconfigjson.b64
+chmod 600 /tmp/dockerconfigjson.b64
+helm install cinemaabyss src/kubernetes/helm \
+  --namespace cinemaabyss --create-namespace \
+  --set-file imagePullSecrets.dockerconfigjson=/tmp/dockerconfigjson.b64
+```

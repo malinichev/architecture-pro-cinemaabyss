@@ -465,6 +465,67 @@ minikube tunnel
 https://cinemaabyss.example.com/api/movies
 и приложите скриншот развертывания helm и вывода https://cinemaabyss.example.com/api/movies
 
+### Задание 4. Результат
+
+#### Helm-чарт
+
+- `src/kubernetes/helm/values.yaml`: образы `monolith`, `movies-service`, `events-service`, `proxy-service` заменены на `ghcr.io/malinichev/architecture-pro-cinemaabyss/<service>:latest`; `imagePullSecrets.dockerconfigjson` оставлен пустым, реальный Secret передаётся при установке через `--set-file` и в git не попадает.
+- `templates/services/proxy-service.yaml` и `events-service.yaml` заполнены по рабочим манифестам задания 3: Deployment (образ, `imagePullPolicy: Always`, порт, `PORT`, `envFrom: cinemaabyss-config`, resources, readiness/liveness, `imagePullSecrets: dockerconfigjson`, `restartPolicy: Always`) и Service (`ClusterIP`, селектор `app: <service>`, порты 80 → 8000 у proxy и 8082 → 8082 у events).
+- `templates/configmap.yaml`: `MOVIES_SERVICE_URL=http://movies-service:8081`, добавлены `EVENTS_SERVICE_URL=http://events-service:8082` и `KAFKA_BROKERS=kafka:9092`.
+- `templates/ingress.yaml` и values: `ingressClassName: nginx`, TLS для `cinemaabyss.example.com`; `/api/movies`, `/api/users`, `/api/events`, `/health`, `/` → `proxy-service:80`. Прямой маршрут на events-service удалён.
+- `templates/dockerconfigsecret.yaml`: Secret рендерится только при непустом `imagePullSecrets.dockerconfigjson`; значение по умолчанию — безопасная пустая строка.
+- Остальные шаблоны сверены с манифестами задания 3: namespace `cinemaabyss`, порты, probes, resources, env, PostgreSQL, Kafka, Zookeeper и PVC.
+- Добавлены `tests/infrastructure/test_task4_helm.py` (8 тестов): lint, рендер, образы, namespace, configmap, ingress, proxy/events, отсутствие секрета в values и supporting workloads.
+
+#### Установка
+
+Перед удалением namespace значение Secret `dockerconfigjson` сохранено в `/tmp/cinemaabyss-task4-ghcr-dockerconfigjson.b64` с правами `600` (вне git, не печаталось). `DB_PASSWORD` из `cinemaabyss-secrets` совпал со значением по умолчанию в values.
+
+```bash
+kubectl delete all --all -n cinemaabyss
+kubectl delete namespace cinemaabyss
+helm install cinemaabyss src/kubernetes/helm --namespace cinemaabyss --create-namespace \
+  --set-file imagePullSecrets.dockerconfigjson=/tmp/cinemaabyss-task4-ghcr-dockerconfigjson.b64 \
+  --wait --timeout 6m
+```
+
+Первая установка завершилась `failed` из-за `InconsistentClusterIdException` Kafka: новый PVC получил тот же hostPath, где оставался старый `meta.properties`. Удалены Released PV и каталоги `/tmp/hostpath-provisioner/cinemaabyss/{kafka-data,zookeeper-data,postgres-data-postgres-0}` внутри minikube, после чего релиз переустановлен. Итог: релиз `cinemaabyss` в namespace `cinemaabyss`, revision 1, статус `deployed`.
+
+`minikube tunnel` в этой сессии не запускался: для него нужен пароль sudo. Ingress проверен через `kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 8080:80 8443:443 --address 127.0.0.1` и `curl --connect-to`/`--resolve`; host и SNI оставались `cinemaabyss.example.com`, `/etc/hosts` не менялся. После установки `events-service` перезапущен (`kubectl rollout restart deployment/events-service`), потому что его consumer стартовал раньше Kafka; после этого consumer читает все три топика.
+
+#### Проверки
+
+| Проверка | Результат |
+| --- | --- |
+| `helm lint src/kubernetes/helm` | 1 chart, 0 failed |
+| `helm template cinemaabyss src/kubernetes/helm --namespace cinemaabyss` | 20 ресурсов; образы сервисов — GHCR владельца |
+| Server-side dry-run отрендеренных манифестов | без ошибок; kubeconform не установлен |
+| `helm list -n cinemaabyss` | `cinemaabyss`, `deployed`, `cinemaabyss-0.1.0`, revision 1 |
+| Pod’ы | 7/7 `1/1 Running`; 4 Deployment и 3 StatefulSet готовы |
+| HTTP/HTTPS через ingress | 200 для `/health`, `/api/movies`, `/api/users`, `/api/movies/health`, `/api/events/health` |
+| Newman через ingress | 22 запроса, 42 проверки, 0 ошибок |
+| events-service | `event consumed` для `movie-events`, `user-events`, `payment-events` |
+| Инфраструктурные тесты | 18/18 |
+
+```bash
+helm lint src/kubernetes/helm
+helm template cinemaabyss src/kubernetes/helm --namespace cinemaabyss
+helm template cinemaabyss src/kubernetes/helm --namespace cinemaabyss \
+  --set-string imagePullSecrets.dockerconfigjson=e30= | kubectl apply --dry-run=server -f -
+python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
+helm list -n cinemaabyss
+kubectl -n cinemaabyss get pods
+```
+
+Скриншоты:
+
+- [Helm-релиз, pod’ы и ingress](docs/screenshots/task4-helm-deployment.png)
+- [HTTPS `/api/movies` через ingress](docs/screenshots/task4-kubernetes-movies.png)
+- [Newman через ingress: 22 запроса, 42 проверки](docs/screenshots/task4-kubernetes-api-tests.png)
+- [events-service: event consumed](docs/screenshots/task4-events-service-logs.png)
+
+PNG — визуализация фактического вывода команд.
+
 
 # Задание 5
 Компания планирует активно развиваться и для повышения надежности, безопасности, реализации сетевых паттернов типа Circuit Breaker и канареечного деплоя вам как архитектору необходимо развернуть istio и настроить circuit breaker для monolith и movies сервисов.
