@@ -350,20 +350,13 @@ cat .docker/config.json | base64
 1. `build-and-push` собирает четыре образа: `monolith`, `movies-service`, `events-service`, `proxy-service`. Для каждого сервиса указан свой каталог сборки. Матрица (matrix) — это способ запустить одни и те же шаги для нескольких сервисов, не копируя их четыре раза. Вход в GHCR выполняется через `GITHUB_TOKEN`, у задачи есть разрешение `packages: write`. Образы собираются для `linux/amd64` и `linux/arm64`, получают теги ветки, короткого SHA, semver и `latest`. Имя образа — `ghcr.io/${{ github.repository }}/<service>`.
 2. `api-tests` поднимает весь стек через `docker compose up -d --build`, ждёт готовность PostgreSQL по TCP, после чего запускает `monolith` и `movies-service`, затем ждёт Kafka и перезапускает `events-service`. Только после этого проверяются HTTP-ответы сервисов, устанавливаются зависимости через `npm ci` и запускается `npm run test:local`. При ошибке выводятся логи контейнеров, а `docker compose down --remove-orphans` запускается всегда, даже после падения.
 
-**Фактический статус GitHub Actions.** Первый run [51588244956](https://github.com/malinichev/architecture-pro-cinemaabyss/actions/runs/51588244956) завершился ошибкой только в job `API tests (Docker Compose)`: все четыре сборки и публикации образов прошли успешно. На чистом runner’е `monolith` и `movies-service` стартовали раньше PostgreSQL, получили `connection refused` и завершились; в `docker-compose.yml` у них нет автоматического перезапуска, поэтому HTTP-порт 8080 не поднялся.
+**Фактический статус GitHub Actions.** Итоговый run [51590607303](https://github.com/malinichev/architecture-pro-cinemaabyss/actions/runs/51590607303) для коммита `a791e3f` завершён со статусом **success**. Все пять job’ов зелёные: четыре `build-and-push` и `API tests (Docker Compose)`; аннотаций-предупреждений нет, длительность — 3m 37s.
 
-Workflow исправлен: добавлены ожидание PostgreSQL по TCP, запуск `monolith`/`movies-service` после него, ожидание Kafka и перезапуск `events-service`. Actions обновлены на версии с runtime Node.js 24, тестовый Node.js — на 24. Это убирает предупреждения `Node.js 20 is deprecated`. Порядок запуска проверен локально: после остановки `monolith` и `movies-service` команды из workflow подняли их, `events-service` перезапустился, Newman снова дал 22 запроса и 42 проверки без ошибок. `actionlint` ошибок не нашёл.
+![GitHub Actions: все job’ы зелёные](docs/screenshots/task3-github-actions-green.png)
 
-Исправление подготовлено локальным коммитом, но ещё не отправлено в GitHub. Поэтому после него зелёный run пока не подтверждён, и ссылку на него нельзя добавлять как факт. Для повторного запуска:
+Первый run [51588244956](https://github.com/malinichev/architecture-pro-cinemaabyss/actions/runs/51588244956) упал только в `API tests (Docker Compose)`: на чистом runner’е `monolith` и `movies-service` стартовали раньше PostgreSQL, получили `connection refused` и завершились. В `docker-compose.yml` у них нет автоматического перезапуска, поэтому HTTP-порт 8080 не поднялся.
 
-```bash
-git push origin cinema
-gh run list --branch cinema --workflow docker-build-push.yml --limit 5
-gh run watch <run-id>
-gh run view <run-id> --web
-```
-
-После зелёного run нужно вставить его URL и скриншот в этот раздел. Если `gh run list` не показывает запуск, проверить, что push попал именно в `origin` (`git remote -v`), а не в upstream Практикума.
+Workflow исправлен: добавлены ожидание PostgreSQL по TCP, запуск `monolith`/`movies-service` после него, ожидание Kafka и перезапуск `events-service`. Actions обновлены на версии с runtime Node.js 24, тестовый Node.js — на 24; это убрало предупреждения `Node.js 20 is deprecated`. Порядок запуска проверен локально: после остановки `monolith` и `movies-service` команды из workflow подняли их, `events-service` перезапустился, Newman дал 22 запроса и 42 проверки без ошибок. `actionlint` ошибок не нашёл.
 
 #### Proxy и Events в Kubernetes
 
@@ -438,7 +431,7 @@ python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
 # Test Suites: 1 passed, 1 total; Tests: 17 passed, 17 total
 ```
 
-PNG ниже — визуализация фактического stdout команд (текст вывода не придумывался), а не снимок окна терминала или GitHub.
+PNG локальных и Kubernetes-проверок ниже — визуализация фактического stdout команд (текст вывода не придумывался), а не снимок окна терминала. Скриншот `task3-github-actions-green.png` выше — настоящая страница GitHub Actions.
 
 Локальный Newman против Docker Compose:
 
@@ -460,7 +453,7 @@ kubectl apply -f src/kubernetes/monolith.yaml -f src/kubernetes/movies-service.y
 kubectl -n cinemaabyss get pods
 ```
 
-Все семь pod’ов стали `1/1 Running`: `events-service`, `kafka-0`, `monolith`, `movies-service`, `postgres-0`, `proxy-service`, `zookeeper-0`; все Deployment’ы и StatefulSet’ы — `1/1 READY`. В кластере проверялись образы, собранные локально под теми же GHCR-именами, с временной заменой `imagePullPolicy` на `IfNotPresent`, потому что настоящие GHCR-образы ещё не опубликованы, а безопасная заготовка Secret не содержит токена. В репозитории осталось `imagePullPolicy: Always`; это ограничение тестового запуска, а не итоговая настройка.
+Все семь pod’ов стали `1/1 Running`: `events-service`, `kafka-0`, `monolith`, `movies-service`, `postgres-0`, `proxy-service`, `zookeeper-0`; все Deployment’ы и StatefulSet’ы — `1/1 READY`. В кластере проверялись образы, собранные локально под теми же GHCR-именами, с временной заменой `imagePullPolicy` на `IfNotPresent`: на момент этой проверки настоящие GHCR-образы ещё не были опубликованы, а безопасная заготовка Secret не содержит токена. Сейчас CI уже опубликовал образы. В репозитории осталось `imagePullPolicy: Always`; это ограничение тестового запуска, а не итоговая настройка.
 
 Для доступа без `minikube tunnel` (он требует пароль sudo) использован проброс портов ingress-контроллера `18080→80` и `18443→443` и `curl --resolve cinemaabyss.example.com:<port>:127.0.0.1`. HTTP и HTTPS вернули `200` для `/health`, `/api/movies`, `/api/users`, `/api/movies/health`, `/api/events/health`.
 
@@ -476,7 +469,7 @@ kubectl -n cinemaabyss get pods
 
 В pod’е proxy проверены переменные `GRADUAL_MIGRATION=true`, `MOVIES_MIGRATION_PERCENT=100`, `EVENTS_SERVICE_URL=http://events-service:8082`; в логах proxy запросы `/api/movies` идут в `movies`. Это подтверждает, что ConfigMap действительно применён, а не только лежит в репозитории.
 
-**Что осталось вручную:** запушить исправление в `origin`, дождаться зелёного GitHub Actions run и добавить его URL/скриншот; выпустить PAT с `read:packages` и создать Secret в кластере; затем применить обычные манифесты (без локальной замены `imagePullPolicy`) и выполнить `minikube tunnel`, `/etc/hosts` и `npm run test:kubernetes`. Minikube в этой сессии оставлен запущенным с тестовыми локальными образами; после публикации GHCR-образов обычные манифесты вернут `imagePullPolicy: Always`.
+**Что осталось вручную:** выпустить PAT с `read:packages` и создать Secret в кластере; затем применить обычные манифесты (без локальной замены `imagePullPolicy`) и выполнить `minikube tunnel`, `/etc/hosts` и `npm run test:kubernetes`. Minikube в этой сессии оставлен запущенным с тестовыми локальными образами. CI уже опубликовал GHCR-образы; после создания Secret обычные манифесты вернут `imagePullPolicy: Always`.
 
 
 ## Задание 4
