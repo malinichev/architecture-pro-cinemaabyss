@@ -44,16 +44,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to the Container registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -61,7 +61,7 @@ jobs:
 
       - name: Extract metadata for ${{ matrix.service }}
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.service }}
           tags: |
@@ -72,7 +72,7 @@ jobs:
             type=raw,value=latest
 
       - name: Build and push ${{ matrix.service }}
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           push: true
@@ -89,19 +89,56 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
           cache-dependency-path: tests/postman/package-lock.json
 
       - name: Start Docker Compose stack
         run: docker compose up -d --build
 
-      - name: Wait for services and Kafka
+      - name: Wait for PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if docker compose exec -T postgres pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null; then
+              echo "PostgreSQL is ready"
+              exit 0
+            fi
+            echo "Waiting for PostgreSQL (attempt ${attempt}/30)..."
+            sleep 2
+          done
+          docker compose logs postgres
+          exit 1
+
+      - name: Start services after PostgreSQL is ready
+        run: docker compose up -d --no-deps monolith movies-service
+
+      - name: Wait for Kafka
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            if docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
+              --bootstrap-server localhost:9092 --list >/dev/null; then
+              echo "Kafka is ready"
+              exit 0
+            fi
+            echo "Waiting for Kafka (attempt ${attempt}/60)..."
+            sleep 2
+          done
+          docker compose logs kafka
+          exit 1
+
+      - name: Restart events-service after Kafka is ready
+        run: docker compose restart events-service
+
+      - name: Wait for services
         shell: bash
         run: |
           set -euo pipefail
@@ -109,16 +146,14 @@ jobs:
             if curl -fsS http://127.0.0.1:8080/health >/dev/null \
               && curl -fsS http://127.0.0.1:8081/api/movies/health >/dev/null \
               && curl -fsS http://127.0.0.1:8082/api/events/health >/dev/null \
-              && curl -fsS http://127.0.0.1:8000/health >/dev/null \
-              && docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh \
-                --bootstrap-server localhost:9092 --list >/dev/null; then
-              echo "All services and Kafka are ready"
+              && curl -fsS http://127.0.0.1:8000/health >/dev/null; then
+              echo "All services are ready"
               exit 0
             fi
             echo "Waiting for services (attempt ${attempt}/60)..."
             sleep 5
           done
-          docker compose ps
+          docker compose ps -a
           docker compose logs --tail=150
           exit 1
 

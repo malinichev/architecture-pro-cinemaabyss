@@ -80,6 +80,29 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(build["with"]["context"], "${{ matrix.context }}")
         self.assertEqual(build["with"]["push"], "true")
 
+    def test_actions_use_node24_compatible_major_versions(self):
+        workflow = load_workflow()
+        uses = [
+            step["uses"]
+            for job in workflow["jobs"].values()
+            for step in job["steps"]
+            if "uses" in step
+        ]
+        expected_majors = {
+            "actions/checkout": "v7",
+            "actions/setup-node": "v7",
+            "docker/setup-qemu-action": "v4",
+            "docker/setup-buildx-action": "v4",
+            "docker/login-action": "v4",
+            "docker/metadata-action": "v6",
+            "docker/build-push-action": "v7",
+        }
+        for action, major in expected_majors.items():
+            with self.subTest(action=action):
+                matching = [use for use in uses if use.startswith(action + "@")]
+                self.assertTrue(matching)
+                self.assertTrue(all(use.endswith("@" + major) for use in matching), matching)
+
     def test_api_tests_job_starts_stack_waits_and_runs_newman(self):
         job = load_workflow()["jobs"]["api-tests"]
         steps = job["steps"]
@@ -95,6 +118,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("docker compose down", commands)
         cleanup = next(step for step in steps if "docker compose down" in step.get("run", ""))
         self.assertEqual(cleanup.get("if"), "always()")
+
+    def test_api_tests_starts_dependent_services_after_their_dependencies(self):
+        job = load_workflow()["jobs"]["api-tests"]
+        commands = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn("pg_isready", commands)
+        self.assertIn("docker compose up -d --no-deps monolith movies-service", commands)
+        self.assertIn("docker compose restart events-service", commands)
+        self.assertLess(commands.index("pg_isready"), commands.index("--no-deps monolith movies-service"))
+        self.assertLess(commands.index("kafka-topics.sh"), commands.index("docker compose restart events-service"))
 
 
 class KubernetesManifestTests(unittest.TestCase):

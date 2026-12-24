@@ -348,16 +348,16 @@ cat .docker/config.json | base64
 В workflow две независимые задачи (job):
 
 1. `build-and-push` собирает четыре образа: `monolith`, `movies-service`, `events-service`, `proxy-service`. Для каждого сервиса указан свой каталог сборки. Матрица (matrix) — это способ запустить одни и те же шаги для нескольких сервисов, не копируя их четыре раза. Вход в GHCR выполняется через `GITHUB_TOKEN`, у задачи есть разрешение `packages: write`. Образы собираются для `linux/amd64` и `linux/arm64`, получают теги ветки, короткого SHA, semver и `latest`. Имя образа — `ghcr.io/${{ github.repository }}/<service>`.
-2. `api-tests` поднимает весь стек через `docker compose up -d --build`, ждёт HTTP-ответы всех сервисов и готовность Kafka, затем выполняет `npm ci` и `npm run test:local`. При ошибке выводит логи контейнеров, а `docker compose down --remove-orphans` запускает всегда, даже после падения.
+2. `api-tests` поднимает весь стек через `docker compose up -d --build`, ждёт готовность PostgreSQL по TCP, после чего запускает `monolith` и `movies-service`, затем ждёт Kafka и перезапускает `events-service`. Только после этого проверяются HTTP-ответы сервисов, устанавливаются зависимости через `npm ci` и запускается `npm run test:local`. При ошибке выводятся логи контейнеров, а `docker compose down --remove-orphans` запускается всегда, даже после падения.
 
-**Фактический статус GitHub Actions.** Запуск в GitHub в этой сессии не выполнялся: `gh auth status` сообщает, что сохранённый токен аккаунта `malinichev` недействителен. Поэтому ссылки на зелёный run и его скриншота пока нет — её нельзя честно приложить без авторизации и push в `origin`. Workflow локально проверен `actionlint 1.7.12`: ошибок нет. Docker Compose и Newman проверены локально, результаты ниже.
+**Фактический статус GitHub Actions.** Первый run [51588244956](https://github.com/malinichev/architecture-pro-cinemaabyss/actions/runs/51588244956) завершился ошибкой только в job `API tests (Docker Compose)`: все четыре сборки и публикации образов прошли успешно. На чистом runner’е `monolith` и `movies-service` стартовали раньше PostgreSQL, получили `connection refused` и завершились; в `docker-compose.yml` у них нет автоматического перезапуска, поэтому HTTP-порт 8080 не поднялся.
 
-Что нужно сделать вручную для получения зелёного CI:
+Workflow исправлен: добавлены ожидание PostgreSQL по TCP, запуск `monolith`/`movies-service` после него, ожидание Kafka и перезапуск `events-service`. Actions обновлены на версии с runtime Node.js 24, тестовый Node.js — на 24. Это убирает предупреждения `Node.js 20 is deprecated`. Порядок запуска проверен локально: после остановки `monolith` и `movies-service` команды из workflow подняли их, `events-service` перезапустился, Newman снова дал 22 запроса и 42 проверки без ошибок. `actionlint` ошибок не нашёл.
+
+Исправление подготовлено локальным коммитом, но ещё не отправлено в GitHub. Поэтому после него зелёный run пока не подтверждён, и ссылку на него нельзя добавлять как факт. Для повторного запуска:
 
 ```bash
-gh auth login -h github.com
-gh auth setup-git
-git push -u origin cinema
+git push origin cinema
 gh run list --branch cinema --workflow docker-build-push.yml --limit 5
 gh run watch <run-id>
 gh run view <run-id> --web
@@ -381,13 +381,18 @@ gh run view <run-id> --web
 `dockerconfigsecret.yaml` с `e30=` можно применить, но для скачивания приватных образов он не подходит: это пустой конфиг без логина. Создайте classic PAT с правом `read:packages` в GitHub и внесите его только в кластер, не в git:
 
 ```bash
-read -rsp 'GHCR read:packages PAT: ' GHCR_READ_TOKEN; echo
+printf 'GHCR read:packages PAT: '
+read -rs GHCR_READ_TOKEN
+printf '\n'
+[ -n "$GHCR_READ_TOKEN" ] || { echo 'Токен пустой — Secret не изменён'; exit 1; }
 kubectl create secret docker-registry dockerconfigjson \
   --namespace cinemaabyss --docker-server=ghcr.io \
   --docker-username=malinichev --docker-password="$GHCR_READ_TOKEN" \
   --dry-run=client -o yaml | kubectl apply -f -
 unset GHCR_READ_TOKEN
 ```
+
+Команда `read -rs` работает и в zsh, и в bash. Вариант `read -rsp '...'` в zsh не подходит: `-p` там означает coprocess, а не приглашение для ввода.
 
 Это перезапишет Secret в кластере. Если нужно заполнить именно YAML-файл по инструкции задания, значение `.dockerconfigjson` можно получить из вывода `kubectl create secret ... --dry-run=client -o yaml`, но заполненный файл нельзя коммитить. После публикации образов применить обычные манифесты:
 
@@ -409,7 +414,7 @@ kubectl -n cinemaabyss rollout status deployment/events-service
 
 ```bash
 python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
-# Ran 8 tests ... OK
+# Ran 10 tests ... OK
 
 /tmp/cinemaabyss-tools/actionlint -color=false .github/workflows/docker-build-push.yml
 # без вывода, код возврата 0
@@ -471,7 +476,7 @@ kubectl -n cinemaabyss get pods
 
 В pod’е proxy проверены переменные `GRADUAL_MIGRATION=true`, `MOVIES_MIGRATION_PERCENT=100`, `EVENTS_SERVICE_URL=http://events-service:8082`; в логах proxy запросы `/api/movies` идут в `movies`. Это подтверждает, что ConfigMap действительно применён, а не только лежит в репозитории.
 
-**Что осталось вручную:** авторизоваться в GitHub, запушить ветку `cinema` в `origin`, дождаться зелёного GitHub Actions run и добавить его URL/скриншот; выпустить PAT с `read:packages` и создать Secret в кластере; затем применить обычные манифесты (без локальной замены `imagePullPolicy`) и выполнить `minikube tunnel`, `/etc/hosts` и `npm run test:kubernetes`. Minikube в этой сессии оставлен запущенным с тестовыми локальными образами; после публикации GHCR-образов обычные манифесты вернут `imagePullPolicy: Always`.
+**Что осталось вручную:** запушить исправление в `origin`, дождаться зелёного GitHub Actions run и добавить его URL/скриншот; выпустить PAT с `read:packages` и создать Secret в кластере; затем применить обычные манифесты (без локальной замены `imagePullPolicy`) и выполнить `minikube tunnel`, `/etc/hosts` и `npm run test:kubernetes`. Minikube в этой сессии оставлен запущенным с тестовыми локальными образами; после публикации GHCR-образов обычные манифесты вернут `imagePullPolicy: Always`.
 
 
 ## Задание 4
