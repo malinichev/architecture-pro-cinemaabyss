@@ -330,6 +330,149 @@ cat .docker/config.json | base64
 #### Шаг 3
 Добавьте сюда скриншота вывода при вызове https://cinemaabyss.example.com/api/movies и  скриншот вывода event-service после вызова тестов.
 
+### Результаты выполнения задания 3
+
+#### Что изменено
+
+- Восстановлен отсутствовавший `.github/workflows/docker-build-push.yml`.
+- Заполнены `src/kubernetes/proxy-service.yaml` и `src/kubernetes/events-service.yaml`: в каждом файле теперь есть `Deployment` и `Service`.
+- Исправлены `src/kubernetes/ingress.yaml` и `src/kubernetes/configmap.yaml`.
+- В `src/kubernetes/monolith.yaml`, `src/kubernetes/movies-service.yaml`, а также в новых манифестах proxy и events-service образы указывают на GHCR владельца репозитория `malinichev`: `ghcr.io/malinichev/architecture-pro-cinemaabyss/<service>:latest`.
+- `src/kubernetes/dockerconfigsecret.yaml` приведён к типу `kubernetes.io/dockerconfigjson`, но содержит только безопасную заготовку `e30=` (base64 от `{}`), а не настоящий токен. Порядок безопасного заполнения описан ниже.
+- Добавлены инфраструктурные проверки `tests/infrastructure/test_task3_manifests.py`.
+
+#### CI/CD
+
+`.github/workflows/docker-build-push.yml` — это описание автоматического конвейера (workflow) для GitHub Actions. Он запускается при push в ветку `cinema`, при изменении `src/**`, `tests/postman/**`, `docker-compose.yml` или самого workflow, а также при опубликованном release и вручную через `workflow_dispatch`.
+
+В workflow две независимые задачи (job):
+
+1. `build-and-push` собирает четыре образа: `monolith`, `movies-service`, `events-service`, `proxy-service`. Для каждого сервиса указан свой каталог сборки. Матрица (matrix) — это способ запустить одни и те же шаги для нескольких сервисов, не копируя их четыре раза. Вход в GHCR выполняется через `GITHUB_TOKEN`, у задачи есть разрешение `packages: write`. Образы собираются для `linux/amd64` и `linux/arm64`, получают теги ветки, короткого SHA, semver и `latest`. Имя образа — `ghcr.io/${{ github.repository }}/<service>`.
+2. `api-tests` поднимает весь стек через `docker compose up -d --build`, ждёт HTTP-ответы всех сервисов и готовность Kafka, затем выполняет `npm ci` и `npm run test:local`. При ошибке выводит логи контейнеров, а `docker compose down --remove-orphans` запускает всегда, даже после падения.
+
+**Фактический статус GitHub Actions.** Запуск в GitHub в этой сессии не выполнялся: `gh auth status` сообщает, что сохранённый токен аккаунта `malinichev` недействителен. Поэтому ссылки на зелёный run и его скриншота пока нет — её нельзя честно приложить без авторизации и push в `origin`. Workflow локально проверен `actionlint 1.7.12`: ошибок нет. Docker Compose и Newman проверены локально, результаты ниже.
+
+Что нужно сделать вручную для получения зелёного CI:
+
+```bash
+gh auth login -h github.com
+gh auth setup-git
+git push -u origin cinema
+gh run list --branch cinema --workflow docker-build-push.yml --limit 5
+gh run watch <run-id>
+gh run view <run-id> --web
+```
+
+После зелёного run нужно вставить его URL и скриншот в этот раздел. Если `gh run list` не показывает запуск, проверить, что push попал именно в `origin` (`git remote -v`), а не в upstream Практикума.
+
+#### Proxy и Events в Kubernetes
+
+Коротко о ресурсах: `Deployment` поддерживает нужное число pod’ов и обновляет их; `Service` даёт pod’ам стабильное внутреннее DNS-имя и порт; `Ingress` — единая входная точка по домену и пути; `ConfigMap` хранит несекретные переменные окружения; `Secret` — секреты. Readiness probe говорит Kubernetes, можно ли уже отправлять трафик в pod, а liveness probe — нужно ли перезапустить контейнер.
+
+- `proxy-service`: Deployment с одним контейнером на порту `8000`, env `PORT=8000`, переменные из `cinemaabyss-config`, readiness/liveness на `/health`, Service с портом `80` и `targetPort: 8000`.
+- `events-service`: Deployment на порту `8082`, env `PORT=8082`, `KAFKA_BROKERS` и остальные переменные из `cinemaabyss-config`, readiness/liveness на `/api/events/health`, Service `8082 → 8082`.
+- `configmap.yaml`: добавлены `EVENTS_SERVICE_URL=http://events-service:8082` и `KAFKA_BROKERS=kafka:9092`. Уже имевшиеся `MONOLITH_URL`, `MOVIES_SERVICE_URL`, `GRADUAL_MIGRATION=true` и `MOVIES_MIGRATION_PERCENT=100` сохранены. При 100% proxy направляет `/api/movies` в `movies-service`.
+- `ingress.yaml`: добавлены `ingressClassName: nginx`, TLS для `cinemaabyss.example.com` и маршруты `/api/movies`, `/api/users`, `/api/events`, `/health`, `/` — все в `proxy-service:80`. Один вход через proxy нужен, чтобы именно proxy применял `MOVIES_MIGRATION_PERCENT`. `ssl-redirect: "false"` оставляет доступными и HTTP, и HTTPS. Для HTTPS используется сертификат ingress-контроллера; при проверке с самоподписанным сертификатом curl запускался с `-k`.
+
+Про health-тесты: падение не является обязательным. Если Ingress отправит `/health` в сервис, у которого нет такого пути, проверка упадёт. В этой конфигурации `/health` ведёт в proxy, который отдаёт `200`; `/api/movies/health` proxy специально направляет в movies-service; `/api/events/health` — в events-service. Поэтому все health-проверки и весь набор API-тестов в этой конфигурации зелёные. Это проверено фактически, а не предположено.
+
+#### Секрет для GHCR
+
+`dockerconfigsecret.yaml` с `e30=` можно применить, но для скачивания приватных образов он не подходит: это пустой конфиг без логина. Создайте classic PAT с правом `read:packages` в GitHub и внесите его только в кластер, не в git:
+
+```bash
+read -rsp 'GHCR read:packages PAT: ' GHCR_READ_TOKEN; echo
+kubectl create secret docker-registry dockerconfigjson \
+  --namespace cinemaabyss --docker-server=ghcr.io \
+  --docker-username=malinichev --docker-password="$GHCR_READ_TOKEN" \
+  --dry-run=client -o yaml | kubectl apply -f -
+unset GHCR_READ_TOKEN
+```
+
+Это перезапишет Secret в кластере. Если нужно заполнить именно YAML-файл по инструкции задания, значение `.dockerconfigjson` можно получить из вывода `kubectl create secret ... --dry-run=client -o yaml`, но заполненный файл нельзя коммитить. После публикации образов применить обычные манифесты:
+
+```bash
+kubectl apply -f src/kubernetes/configmap.yaml
+kubectl apply -f src/kubernetes/dockerconfigsecret.yaml
+kubectl apply -f src/kubernetes/events-service.yaml
+kubectl apply -f src/kubernetes/proxy-service.yaml
+kubectl apply -f src/kubernetes/ingress.yaml
+kubectl -n cinemaabyss rollout status deployment/proxy-service
+kubectl -n cinemaabyss rollout status deployment/events-service
+```
+
+#### Фактические проверки
+
+Установленные/использованные инструменты: Docker 27.5.1, `kubectl` v1.31.4, Git 2.33.0, `gh` 2.42.0, `minikube` v1.39.0, `helm` v4.3.3. Minikube и Helm отсутствовали и были установлены. Helm-чарты в этом задании не реализовывались — это задание 4; старые шаблоны в `src/kubernetes/helm/` намеренно не тронуты.
+
+Локальные проверки:
+
+```bash
+python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
+# Ran 8 tests ... OK
+
+/tmp/cinemaabyss-tools/actionlint -color=false .github/workflows/docker-build-push.yml
+# без вывода, код возврата 0
+
+/tmp/cinemaabyss-tools/kubeconform -strict -summary -output text \
+  src/kubernetes/namespace.yaml src/kubernetes/configmap.yaml \
+  src/kubernetes/secret.yaml src/kubernetes/dockerconfigsecret.yaml \
+  src/kubernetes/postgres-init-configmap.yaml src/kubernetes/postgres.yaml \
+  src/kubernetes/kafka/kafka.yaml src/kubernetes/monolith.yaml \
+  src/kubernetes/movies-service.yaml src/kubernetes/events-service.yaml \
+  src/kubernetes/proxy-service.yaml src/kubernetes/ingress.yaml
+# Summary: 22 resources found in 12 files - Valid: 22, Invalid: 0, Errors: 0, Skipped: 0
+
+(cd tests/postman && npm run test:local)
+# Total requests: 22, Failed requests: 0, Total assertions: 42, Failed assertions: 0
+
+(cd src/microservices/proxy && npm test -- --runInBand)
+# Test Suites: 2 passed, 2 total; Tests: 16 passed, 16 total
+
+(cd src/microservices/events && npm test -- --runInBand)
+# Test Suites: 1 passed, 1 total; Tests: 17 passed, 17 total
+```
+
+PNG ниже — визуализация фактического stdout команд (текст вывода не придумывался), а не снимок окна терминала или GitHub.
+
+Локальный Newman против Docker Compose:
+
+![Локальные API-тесты: 22 запроса и 42 проверки без ошибок](./docs/screenshots/task3-local-api-tests.png)
+
+Реальный кластер:
+
+```bash
+minikube start --driver=docker --cpus=2 --memory=3072mb --disk-size=20g \
+  --kubernetes-version=v1.31.4 --addons=ingress
+kubectl apply -f src/kubernetes/namespace.yaml
+kubectl apply -f src/kubernetes/configmap.yaml -f src/kubernetes/secret.yaml \
+  -f src/kubernetes/dockerconfigsecret.yaml -f src/kubernetes/postgres-init-configmap.yaml
+kubectl apply -f src/kubernetes/postgres.yaml
+kubectl apply -f src/kubernetes/kafka/kafka.yaml
+kubectl apply -f src/kubernetes/monolith.yaml -f src/kubernetes/movies-service.yaml \
+  -f src/kubernetes/events-service.yaml -f src/kubernetes/proxy-service.yaml \
+  -f src/kubernetes/ingress.yaml
+kubectl -n cinemaabyss get pods
+```
+
+Все семь pod’ов стали `1/1 Running`: `events-service`, `kafka-0`, `monolith`, `movies-service`, `postgres-0`, `proxy-service`, `zookeeper-0`; все Deployment’ы и StatefulSet’ы — `1/1 READY`. В кластере проверялись образы, собранные локально под теми же GHCR-именами, с временной заменой `imagePullPolicy` на `IfNotPresent`, потому что настоящие GHCR-образы ещё не опубликованы, а безопасная заготовка Secret не содержит токена. В репозитории осталось `imagePullPolicy: Always`; это ограничение тестового запуска, а не итоговая настройка.
+
+Для доступа без `minikube tunnel` (он требует пароль sudo) использован проброс портов ingress-контроллера `18080→80` и `18443→443` и `curl --resolve cinemaabyss.example.com:<port>:127.0.0.1`. HTTP и HTTPS вернули `200` для `/health`, `/api/movies`, `/api/users`, `/api/movies/health`, `/api/events/health`.
+
+![HTTPS-ответ /api/movies через ingress и proxy](./docs/screenshots/task3-kubernetes-movies.png)
+
+Полный набор API-тестов был запущен тем же `run-tests.js` и той же коллекцией через ingress. Newman не умеет `curl --resolve`, поэтому временно использовалось окружение с адресом локального reverse-proxy `127.0.0.1:18081`; proxy передавал запрос на ingress-контроллер с `Host: cinemaabyss.example.com`. После прогона временный файл удалён, в репозитории обходных адресов нет. Результат: **22 запроса, 42 проверки, 0 ошибок**.
+
+![Kubernetes API-тесты через ingress: 22 запроса и 42 проверки без ошибок](./docs/screenshots/task3-kubernetes-api-tests.png)
+
+Логи events-service после этого прогона (три события, по одному из каждого топика):
+
+![Логи events-service с event consumed после API-тестов](./docs/screenshots/task3-events-service-logs.png)
+
+В pod’е proxy проверены переменные `GRADUAL_MIGRATION=true`, `MOVIES_MIGRATION_PERCENT=100`, `EVENTS_SERVICE_URL=http://events-service:8082`; в логах proxy запросы `/api/movies` идут в `movies`. Это подтверждает, что ConfigMap действительно применён, а не только лежит в репозитории.
+
+**Что осталось вручную:** авторизоваться в GitHub, запушить ветку `cinema` в `origin`, дождаться зелёного GitHub Actions run и добавить его URL/скриншот; выпустить PAT с `read:packages` и создать Secret в кластере; затем применить обычные манифесты (без локальной замены `imagePullPolicy`) и выполнить `minikube tunnel`, `/etc/hosts` и `npm run test:kubernetes`. Minikube в этой сессии оставлен запущенным с тестовыми локальными образами; после публикации GHCR-образов обычные манифесты вернут `imagePullPolicy: Always`.
+
 
 ## Задание 4
 Для простоты дальнейшего обновления и развертывания вам как архитектуру необходимо так же реализовать helm-чарты для прокси-сервиса и проверить работу 
