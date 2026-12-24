@@ -1,0 +1,73 @@
+@startuml containers-to-be
+!include vendor/C4_Container.puml
+
+title КиноБездна — контейнеры C4 (To-Be)
+
+Person(viewer, "Зритель", "Смотрит фильмы с ноутбука, телефона и Smart TV")
+
+Container(web, "Веб-клиент", "Браузер", "Каталог, плеер, профиль и подписка")
+Container(mobile, "Мобильный клиент", "Мобильное приложение", "Каталог, плеер, профиль и подписка")
+Container(tv, "Клиент Smart TV", "Smart TV", "Каталог и просмотр")
+
+Container(gateway, "API Gateway", "Go, HTTP/REST", "Единая точка входа: JWT, маршрутизация, лимиты, агрегация ответов")
+
+Container_Boundary(accounts_domain, "Домен «Пользователи и доступ»") {
+  Container(accounts, "Сервис пользователей", "Go, HTTP/REST", "Регистрация, вход, профиль, роли, JWT")
+  ContainerDb(accounts_db, "БД пользователей", "PostgreSQL", "Учётные записи, профили, роли")
+}
+
+Container_Boundary(catalog_domain, "Домен «Каталог фильмов»") {
+  Container(catalog, "Сервис каталога", "Go, HTTP/REST", "Метаданные, жанры, актёры, поиск, рейтинг")
+  ContainerDb(catalog_db, "БД каталога", "PostgreSQL", "Фильмы, жанры, актёры")
+}
+
+Container_Boundary(viewing_domain, "Домен «Просмотр и активность»") {
+  Container(viewing, "Сервис просмотра и активности", "Go, HTTP/REST", "Просмотр, прогресс, история, оценки, отзывы, избранное")
+  ContainerDb(viewing_db, "БД просмотра", "PostgreSQL", "Сессии, прогресс, история, оценки, избранное")
+}
+
+Container_Boundary(billing_domain, "Домен «Платежи и подписки»") {
+  Container(billing, "Сервис платежей и подписок", "Go, HTTP/REST", "Платежи, тарифы, подписки, скидки")
+  ContainerDb(billing_db, "БД биллинга", "PostgreSQL", "Платежи, подписки, тарифы, скидки")
+}
+
+ContainerQueue(kafka, "Kafka", "Событийная шина", "Доменные события: каталог, просмотры и оценки, платежи и подписки")
+
+ContainerDb_Ext(s3, "S3-хранилище", "S3 API", "Видео и медиафайлы")
+System_Ext(recommendations, "Рекомендательная система", "Формирует персональные подборки фильмов")
+System_Ext(payment_provider, "Платёжная система", "Проводит оплату")
+System_Ext(content_providers, "Онлайн-кинотеатры", "Предоставляют каталог и потоки видео")
+
+Rel(viewer, web, "Смотрит фильмы с ноутбука", "HTTPS")
+Rel(viewer, mobile, "Смотрит фильмы с телефона", "HTTPS")
+Rel(viewer, tv, "Смотрит фильмы на телевизоре", "HTTPS")
+
+Rel(web, gateway, "Вызывает REST API", "HTTPS / JSON")
+Rel(mobile, gateway, "Вызывает REST API", "HTTPS / JSON")
+Rel(tv, gateway, "Вызывает REST API", "HTTPS / JSON")
+
+Rel(gateway, accounts, "Вход и профиль", "HTTPS / JSON")
+Rel(gateway, catalog, "Каталог и поиск", "HTTPS / JSON")
+Rel(gateway, viewing, "Просмотр, история, оценки, избранное", "HTTPS / JSON")
+Rel(gateway, billing, "Платежи и подписки", "HTTPS / JSON")
+Rel(gateway, recommendations, "Запрашивает подборки", "HTTPS / JSON")
+
+Rel(accounts, accounts_db, "Читает и пишет", "SQL")
+Rel(catalog, catalog_db, "Читает и пишет", "SQL")
+Rel(viewing, viewing_db, "Читает и пишет", "SQL")
+Rel(billing, billing_db, "Читает и пишет", "SQL")
+
+Rel(viewing, content_providers, "Получает ссылки на потоки", "HTTPS, синхронно")
+Rel(viewing, s3, "Читает и хранит видео", "S3 API")
+Rel(billing, payment_provider, "Инициирует платёж", "HTTPS, синхронно")
+
+Rel(catalog, kafka, "Публикует события каталога", "Kafka")
+Rel(viewing, kafka, "Публикует события просмотра и оценок", "Kafka")
+Rel(billing, kafka, "Публикует события платежей и подписок", "Kafka")
+
+Rel(kafka, viewing, "Доставляет события подписок", "Kafka")
+Rel(kafka, catalog, "Доставляет оценки для рейтинга", "Kafka")
+Rel(kafka, recommendations, "Доставляет события для подборок", "Kafka")
+
+LAYOUT_WITH_LEGEND()
+@enduml
