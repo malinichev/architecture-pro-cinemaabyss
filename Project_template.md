@@ -87,6 +87,34 @@
 Необходимые тесты для проверки этого API вызываются при запуске npm run test:local из папки tests/postman 
 Приложите скриншот тестов и скриншот состояния топиков Kafka http://localhost:8090 
 
+### Решение
+
+**Proxy Service.** Реализован на NestJS и TypeScript в [src/microservices/proxy](./src/microservices/proxy/src/main.ts). [ProxyMiddleware](./src/microservices/proxy/src/proxy.middleware.ts) использует `http-proxy-middleware`, а [ProxyService](./src/microservices/proxy/src/proxy.service.ts) выбирает бэкенд по feature flag:
+
+- `/health` — health check самого прокси;
+- `/api/movies` и вложенные маршруты (кроме `/api/movies/health`) — в зависимости от feature flag;
+- `/api/movies/health` — всегда в `movies-service`;
+- `/api/events/*` — в `events-service`;
+- остальные запросы — в монолит, пока соответствующий домен не извлечён.
+
+Прокси сохраняет метод, путь, query-параметры, тело запроса и ответ бэкенда; при недоступном бэкенде возвращает `502` в JSON. При `GRADUAL_MIGRATION=true` доля запросов задаётся `MOVIES_MIGRATION_PERCENT` (распределение равномерное и детерминированное). При `GRADUAL_MIGRATION=false` домен полностью переключён на `movies-service` — это состояние «миграция завершена», как описано в README. Проверено: при 50% из 10 запросов 5 ушли в монолит и 5 в новый сервис; при 100% все запросы ушли в `movies-service`.
+
+**Events Service.** Реализован на NestJS и TypeScript в [src/microservices/events](./src/microservices/events/src/main.ts). DTO проверяются через `class-validator`, события публикуются через KafkaJS. `POST /api/events/movie`, `/api/events/user`, `/api/events/payment` валидируют входной JSON, формируют конверт события (`id`, `type`, `timestamp`, `payload`), публикуют его в соответствующий топик (`movie-events`, `user-events`, `payment-events`) и возвращают `201` с `partition`, `offset` и событием. `GET /api/events/health` возвращает `{"status":true}`. Consumer group `cinemaabyss-events-service` читает все три топика и пишет в лог сервиса `topic`, `partition`, `offset`, `id`, `type` и `payload` каждого сообщения. Пример:
+
+```text
+event consumed: topic=movie-events partition=0 offset=4 id=93393714-6bfe-4783-ad98-2d4f27b6d38e type=movie payload={"id":"...","type":"movie",...}
+```
+
+**Проверка.** `npm run test:local` из `tests/postman`: **22 запроса, 42 проверки, 0 ошибок**. Скриншот отчёта Newman и скриншот Kafka UI после нескольких прогонов тестов:
+
+![Результаты Postman-тестов](./docs/screenshots/task2-postman-results.png)
+
+![Топики Kafka после отправки событий](./docs/screenshots/task2-kafka-topics.png)
+
+В каждом топике по 5 сообщений, потому что Postman-набор запускался несколько раз; каждый запуск создаёт по одному событию каждого типа.
+
+Тесты сервисов на Jest + Supertest: [proxy.e2e.spec.ts](./src/microservices/proxy/test/proxy.e2e.spec.ts) и [events.e2e.spec.ts](./src/microservices/events/test/events.e2e.spec.ts). Оба сервиса уже были объявлены в `docker-compose.yml`, поэтому менять его не потребовалось.
+
 
 ## Задание 3
 

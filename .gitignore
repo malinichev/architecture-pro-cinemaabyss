@@ -1,2 +1,10 @@
 .idea
 /.idea/
+tests/postman/node_modules/
+tests/postman/reports/
+src/microservices/proxy/node_modules/
+src/microservices/proxy/dist/
+src/microservices/proxy/coverage/
+src/microservices/events/node_modules/
+src/microservices/events/dist/
+src/microservices/events/coverage/
