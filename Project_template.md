@@ -519,12 +519,12 @@ kubectl -n cinemaabyss get pods
 
 Скриншоты:
 
-- [Helm-релиз, pod’ы и ingress](docs/screenshots/task4-helm-deployment.png)
+- [Pod’ы после Helm-установки и запуск minikube tunnel](docs/screenshots/task4-helm-deployment.png)
 - [HTTPS `/api/movies` через ingress](docs/screenshots/task4-kubernetes-movies.png)
 - [Newman через ingress: 22 запроса, 42 проверки](docs/screenshots/task4-kubernetes-api-tests.png)
 - [events-service: event consumed](docs/screenshots/task4-events-service-logs.png)
 
-PNG — визуализация фактического вывода команд.
+Скриншоты сняты с работающего minikube после Helm-установки.
 
 
 # Задание 5
