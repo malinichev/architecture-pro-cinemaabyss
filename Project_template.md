@@ -599,3 +599,76 @@ kubectl delete namespace istio-system
 kubectl delete all --all -n cinemaabyss
 kubectl delete namespace cinemaabyss
 ```
+
+### Задание 5. Результат
+
+#### Istio и circuit breaker
+
+- Репозиторий чартов из задания `https://istio-release.storage.googleapis.com/charts` 25.12.2026 отвечает `403 Forbidden` (Google-бакет Istio выведен из эксплуатации); использован официальный новый адрес `https://blob.istio.io/istio-release/charts`.
+- Установлены Helm-релизы `istio-base` (revision 1), `istiod` (revision 1), `istio-ingressgateway` (revision 2) в namespace `istio-system`, чарты и образы 1.32.2, все `deployed`. В `istio-system` работают `istiod` и `istio-ingressgateway` (1/1 Running).
+- Порядок из задания (`istio-ingressgateway` до `istiod`) дал первый неуспешный install: gateway-чарт создаёт контейнер с образом `auto`, который подменяет sidecar injector, а injector'а ещё не было (`ImagePullBackOff`). После установки `istiod` под пересоздан и получил `docker.io/istio/proxyv2:1.32.2`; pull из Docker Hub завис, образ загружен через `minikube image load istio/proxyv2:1.32.2`, релиз обновлён `helm upgrade ... --set imagePullPolicy=IfNotPresent` → revision 2, `deployed`.
+- Namespace `cinemaabyss` помечен `istio-injection=enabled`; Deployment'ы `monolith`, `movies-service`, `events-service`, `proxy-service` перезапущены `kubectl rollout restart` и получили контейнер `istio-proxy` (2/2). Fortio из sample-манифеста задания тоже поднялся 2/2. StatefulSet'ы `kafka`, `postgres`, `zookeeper` не перезапускались и остались 1/1 без sidecar.
+- `src/kubernetes/circuit-breaker-config.yaml`: две DestinationRule (`networking.istio.io/v1`) — `circuit-breaker-monolith` (`spec.host: monolith`) и `circuit-breaker-movies-service` (`spec.host: movies-service`). В обеих: `connectionPool.tcp.maxConnections: 1`, `connectionPool.http.http1MaxPendingRequests: 1`, `connectionPool.http.maxRequestsPerConnection: 1`, `outlierDetection.consecutive5xxErrors: 1`, `interval: 1s`, `baseEjectionTime: 30s`, `maxEjectionPercent: 100`. Манифест применён в `cinemaabyss`; лимиты видны в `config_dump` Envoy-кластеров (`max_connections: 1`, `max_pending_requests: 1`, `max_requests_per_connection: 1`).
+- Добавлен `tests/infrastructure/test_task5_istio.py` (4 теста): DestinationRule для обоих хостов в `cinemaabyss`, лимиты `connectionPool`, настройки `outlierDetection`, ссылки `spec.host` на Service из Helm-чарта.
+
+#### Команды
+
+```bash
+helm repo add istio https://blob.istio.io/istio-release/charts
+helm repo update istio
+helm install istio-base istio/base -n istio-system --set defaultRevision=default --create-namespace --version 1.32.2
+helm install istio-ingressgateway istio/gateway -n istio-system --version 1.32.2
+helm install istiod istio/istiod -n istio-system --wait --timeout 5m --version 1.32.2
+kubectl -n istio-system delete pod -l app=istio-ingressgateway
+minikube image load istio/proxyv2:1.32.2
+helm upgrade istio-ingressgateway istio/gateway -n istio-system --version 1.32.2 \
+  --set imagePullPolicy=IfNotPresent --wait
+kubectl label namespace cinemaabyss istio-injection=enabled --overwrite
+kubectl -n cinemaabyss rollout restart deployment/monolith deployment/movies-service \
+  deployment/events-service deployment/proxy-service
+kubectl apply -f src/kubernetes/circuit-breaker-config.yaml -n cinemaabyss
+kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.25/samples/httpbin/sample-client/fortio-deploy.yaml -n cinemaabyss
+
+FORTIO_POD=$(kubectl get pod -n cinemaabyss | grep fortio | awk '{print $1}')
+kubectl exec -n cinemaabyss "$FORTIO_POD" -c fortio -- \
+  fortio load -c 50 -qps 0 -n 500 -loglevel Warning http://movies-service:8081/api/movies
+kubectl exec -n cinemaabyss "$FORTIO_POD" -c istio-proxy -- \
+  pilot-agent request GET stats | grep movies-service | grep pending
+python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
+```
+
+#### Проверки
+
+| Проверка | Результат |
+| --- | --- |
+| `helm list -n istio-system` | `istio-base` rev 1, `istiod` rev 1, `istio-ingressgateway` rev 2 — `deployed`, 1.32.2 |
+| `kubectl -n istio-system get pods` | `istiod` 1/1 Running, `istio-ingressgateway` 1/1 Running |
+| `kubectl get ns -L istio-injection` | `cinemaabyss` — `enabled` |
+| `kubectl -n cinemaabyss get pods` | 8/8 Running: 4 сервиса и Fortio — 2/2 (приложение + `istio-proxy`), `kafka-0`/`postgres-0`/`zookeeper-0` — 1/1 |
+| `istioctl proxy-status` | 6 прокси (4 сервиса, Fortio, ingressgateway) синхронизированы с `istiod` 1.32.2 |
+| `istioctl version` | client 1.32.2, control plane 1.32.2, data plane 1.32.2 (6 proxies) |
+| `istioctl analyze -n cinemaabyss` | exit 0, ошибок нет; 3 Warning `IST0103` (kafka-0, postgres-0, zookeeper-0 без sidecar) и 7 Info `IST0118` (имена портов не по конвенции Istio) |
+| Fortio, 1-й прогон | Code 200: 3 (0.6 %), Code 503: 497 (99.4 %); 500 calls, 11.630 ms avg, 3963.3 qps |
+| Fortio, 2-й прогон | Code 200: 2 (0.4 %), Code 503: 498 (99.6 %); 500 calls, 4.978 ms avg, 7428.3 qps |
+| `istio-proxy` stats (после двух прогонов) | `upstream_rq_pending_total: 7`, `upstream_rq_pending_overflow: 218`; также `upstream_cx_overflow: 6`, `outlier_detection.ejections_total: 2`, `upstream_rq_5xx: 995`, `upstream_rq_total: 7` |
+| Инфраструктурные тесты | 22/22 OK (18 существовавших + 4 новых) |
+
+Скриншоты сняты с реального окна Terminal на работающем minikube:
+
+- [Istio: Helm-релизы, компоненты, метка namespace и DestinationRule](docs/screenshots/task5-istio-components.png)
+- [Sidecar'ы: поды 2/2, контейнеры istio-proxy, `istioctl proxy-status`](docs/screenshots/task5-sidecars.png)
+- [Fortio: 50 соединений, 500 запросов — 498 ответов 503](docs/screenshots/task5-fortio-circuit-breaker.png)
+- [Статистика istio-proxy: `upstream_rq_pending_total` и `upstream_rq_pending_overflow`](docs/screenshots/task5-circuit-breaker-stats.png)
+
+#### Ограничения
+
+- `outlierDetection` при `consecutive5xxErrors: 1` выбрасывает единственный endpoint `movies-service` на 30 с после первого 5xx; поэтому большая часть 503 — локальные ответы Envoy (circuit breaker / нет здорового upstream), а до upstream дошло только 7 запросов (`upstream_rq_total`), из них 5 — 200. В первом прогоне статистика была `upstream_rq_pending_total: 4`, `upstream_rq_pending_overflow: 99`; в таблице и на скриншоте — накопленные значения после двух одинаковых прогонов.
+- `istioctl analyze` предупреждает об отсутствии sidecar у `kafka-0`, `postgres-0`, `zookeeper-0` (их StatefulSet'ы не перезапускались) и об именах портов сервисов (`IST0118`); к circuit breaker это отношения не имеет, манифесты задания 3–4 не менялись.
+- Исходный Helm-репозиторий из задания недоступен (403); использован официальный новый адрес чартов Istio 1.32.2. `istioctl` 1.32.2 скачан отдельно для `analyze`, `proxy-status` и очистки.
+- Сразу после перезапуска kubelet приложения `monolith` и `movies-service` один раз перезапустились (restart count 1): при старте они кратковременно не смогли подключиться к PostgreSQL; после его готовности поды поднялись 2/2.
+
+#### Очистка
+
+После сохранения отчёта и скриншотов выполнена очистка из задания: `istioctl uninstall --purge -y`, `kubectl delete namespace istio-system`, `kubectl delete all --all -n cinemaabyss`, `kubectl delete namespace cinemaabyss`. Перед удалением проверено, что Secret `dockerconfigjson` в кластере совпадает с бэкапом `/tmp/cinemaabyss-task4-ghcr-dockerconfigjson.b64` (права `600`, вне git); содержимое не выводилось.
+
+`istioctl uninstall --purge` оставил 15 Istio CRD, RBAC и validating webhook — они удалены явно. После очистки namespace `cinemaabyss` и `istio-system` отсутствуют, Istio CRD/RBAC/webhook в кластере нет, PV не осталось. Helm-релиз `cinemaabyss` удалён вместе с namespace (на момент проверок это был revision 1, `deployed`).
