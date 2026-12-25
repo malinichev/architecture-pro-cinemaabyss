@@ -389,7 +389,7 @@ kubectl -n cinemaabyss get pods
 - [Newman через ingress: 22 запроса, 42 проверки](docs/screenshots/task3-kubernetes-api-tests.png)
 - [events-service: event consumed](docs/screenshots/task3-events-service-logs.png)
 
-Скриншот GitHub Actions — настоящая страница run. Остальные PNG — визуализация фактического вывода команд.
+Скриншоты сняты с работающего стека; GitHub Actions — настоящая страница run.
 
 ## Задание 4
 Для простоты дальнейшего обновления и развертывания вам как архитектуру необходимо так же реализовать helm-чарты для прокси-сервиса и проверить работу 
