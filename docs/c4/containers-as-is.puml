@@ -1,0 +1,45 @@
+@startuml containers-as-is
+!include vendor/C4_Container.puml
+
+title КиноБездна — контейнеры C4 (As-Is)
+
+' Исходное состояние по описанию проекта и схеме «кинобездна as is» из лекций.
+' Контейнеры внутри системы — приложения и хранилища; внешние системы — отдельно.
+
+Person(viewer, "Зритель", "Смотрит фильмы, оценивает их, добавляет в избранное, оформляет подписку")
+
+Container(web, "Веб-клиент", "Браузер", "Интерфейс для ноутбуков и ПК")
+Container(mobile, "Мобильный клиент", "Мобильные устройства", "Мобильный интерфейс")
+Container(tv, "Клиент Smart TV", "Smart TV", "Интерфейс на телевизоре")
+
+Container(monolith, "Монолит КиноБездны", "Go, HTTP/REST", "Единое приложение: пользователи, фильмы, платежи, подписки, просмотры, оценки, избранное")
+
+ContainerDb(postgres, "PostgreSQL", "Одна база данных cinemaabyss", "Пользователи, фильмы и жанры, платежи, подписки, просмотры, оценки")
+ContainerDb_Ext(s3, "S3-хранилище", "S3 API", "Видео и медиафайлы")
+ContainerQueue(rabbit, "RabbitMQ", "AMQP", "Асинхронный обмен сообщениями с рекомендательной системой")
+
+System_Ext(recommendations, "Рекомендательная система", "Формирует подборки фильмов")
+System_Ext(payment, "Платёжная система", "Проводит оплату")
+System_Ext(online_cinemas, "Онлайн-кинотеатры", "Предоставляют каталог и потоки видео")
+
+Rel(viewer, web, "Смотрит фильмы с ноутбука", "HTTPS")
+Rel(viewer, mobile, "Смотрит фильмы с телефона", "HTTPS")
+Rel(viewer, tv, "Смотрит фильмы на телевизоре", "HTTPS")
+
+Rel(web, monolith, "Вызывает REST API", "HTTPS / JSON")
+Rel(mobile, monolith, "Вызывает REST API", "HTTPS / JSON")
+Rel(tv, monolith, "Вызывает REST API", "HTTPS / JSON")
+
+Rel(monolith, postgres, "Читает и пишет все данные", "SQL")
+Rel(monolith, s3, "Хранит и читает видео", "S3 API")
+Rel(monolith, rabbit, "Публикует сообщения для рекомендаций", "AMQP")
+Rel(rabbit, recommendations, "Передаёт запросы и события", "асинхронно")
+Rel(recommendations, rabbit, "Возвращает подборки", "асинхронно")
+Rel(rabbit, monolith, "Доставляет подборки", "AMQP")
+
+Rel(monolith, payment, "Инициирует платёж и получает результат", "HTTPS, синхронно")
+Rel(monolith, online_cinemas, "Запрашивает каталог и потоки", "HTTPS, синхронно")
+
+LAYOUT_LEFT_RIGHT()
+LAYOUT_WITH_LEGEND()
+@enduml

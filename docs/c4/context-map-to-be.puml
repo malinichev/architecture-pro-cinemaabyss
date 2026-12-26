@@ -1,0 +1,35 @@
+@startuml context-map-to-be
+title КиноБездна — карта контекстов DDD (To-Be)
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+
+[Шлюз API\n(периферийный слой, не домен)] as gateway
+
+package "Домен: онлайн-кинотеатр-агрегатор" as domain {
+  [Пользователи и доступ\n(поддерживающий)] as accounts
+  [Каталог фильмов\n(поддерживающий)] as catalog
+  [Просмотр и пользовательская активность\n(основной)] as viewing
+  [Платежи и подписки\n(поддерживающий)] as billing
+}
+
+[Рекомендательная система\n(внешняя)] as recommendations
+[Платёжная система\n(внешняя)] as payment_provider
+[Онлайн-кинотеатры\n(источники контента)] as content_providers
+
+gateway --> accounts : заказчик — поставщик\n(Customer/Supplier):\nвход, профиль, JWT — HTTP/JSON
+gateway --> domain : HTTP/JSON ко всем доменным API
+gateway --> recommendations : ACL: запрос подборки — HTTPS/JSON
+
+catalog <--> viewing : общий язык событий через Kafka\n(Published Language):\nMovieUpdated / MovieRated
+viewing <--> billing : Published Language через Kafka:\nSubscriptionActivated / SubscriptionExpired
+
+viewing --> content_providers : ACL: получение потоков — HTTPS
+billing --> payment_provider : ACL: проведение платежа — HTTPS
+
+legend bottom
+  Все клиенты вызывают домены только через шлюз API — единую публичную точку входа.
+  Связи Published Language передаются асинхронно через Kafka.
+endlegend
+
+@enduml

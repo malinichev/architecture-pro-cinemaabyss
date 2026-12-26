@@ -1,0 +1,35 @@
+@startuml context-map-as-is
+title КиноБездна — карта контекстов DDD (As-Is)
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+
+package "Домен: онлайн-кинотеатр-агрегатор" {
+  [Пользователи и доступ\n(поддерживающий)] as users
+  [Каталог фильмов\n(поддерживающий)] as catalog
+  [Просмотр, оценки и избранное\n(основной)] as viewing
+  [Оплата, подписки и скидки\n(поддерживающий)] as billing
+}
+
+[Рекомендательная система\n(внешняя)] as recommendations
+[Платёжная система\n(внешняя)] as payment_provider
+[Онлайн-кинотеатры\n(источники контента)] as content_providers
+
+' Внутри монолита границы не выделены в коде и модулях:
+' контексты делят таблицы users и movies и работают с одной PostgreSQL.
+users <--> billing : общее ядро (Shared Kernel):\nusers.user_id, одна БД
+users <--> viewing : общее ядро (Shared Kernel):\nusers.user_id, одна БД
+catalog <--> viewing : общее ядро (Shared Kernel):\nmovies.movie_id, одна БД
+
+viewing <--> recommendations : асинхронно через RabbitMQ:\nзапросы на подборку и результат
+billing --> payment_provider : синхронно HTTPS:\nпроведение платежа
+viewing --> content_providers : синхронно HTTPS:\nкаталог и потоки видео
+
+legend bottom
+  As-Is: все контексты работают в одном Go-процессе и используют одну PostgreSQL.
+  Границы в коде не выделены: общие таблицы users и movies — это Shared Kernel,
+  а не контракты между отдельными сервисами. Фактически — big ball of mud.
+  Клиентские приложения (Web, Mobile, Smart TV) вызывают единый REST API монолита.
+endlegend
+
+@enduml

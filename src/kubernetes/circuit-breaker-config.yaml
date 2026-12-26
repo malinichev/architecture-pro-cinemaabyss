@@ -1,0 +1,50 @@
+# Istio circuit breaker для monolith и movies-service.
+# Применяется в namespace cinemaabyss после включения istio-injection.
+#
+# Пороги намеренно низкие, чтобы демонстрационный прогон Fortio
+# (-c 50 -n 500) воспроизводимо упирался в лимиты и давал 503.
+# Каждая DestinationRule задаёт лимиты только для своего хоста.
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: circuit-breaker-monolith
+  namespace: cinemaabyss
+  labels:
+    app: monolith
+spec:
+  host: monolith
+  trafficPolicy:
+    connectionPool:
+      tcp:
+        maxConnections: 1
+      http:
+        http1MaxPendingRequests: 1
+        maxRequestsPerConnection: 1
+    outlierDetection:
+      consecutive5xxErrors: 1
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: circuit-breaker-movies-service
+  namespace: cinemaabyss
+  labels:
+    app: movies-service
+spec:
+  host: movies-service
+  trafficPolicy:
+    connectionPool:
+      tcp:
+        maxConnections: 1
+      http:
+        http1MaxPendingRequests: 1
+        maxRequestsPerConnection: 1
+    outlierDetection:
+      consecutive5xxErrors: 1
+      interval: 1s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 100
