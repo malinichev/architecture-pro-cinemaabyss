@@ -642,3 +642,11 @@ python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
 - `outlierDetection` выбрасывает единственный endpoint на 30 с после первого 5xx, поэтому большинство 503 — локальные ответы Envoy. В первом прогоне было `pending_total: 4`, `pending_overflow: 99`.
 - Warning `IST0103` — `kafka-0`, `postgres-0`, `zookeeper-0` без sidecar (их StatefulSet'ы не перезапускались); `IST0118` — имена портов сервисов. На circuit breaker не влияет.
 - После сохранения отчёта и скриншотов выполнена очистка: `istioctl uninstall --purge -y`, удалены namespace `istio-system` и `cinemaabyss`, оставшиеся после purge 15 CRD/RBAC/webhook удалены явно. GHCR Secret был сверен с бэкапом `/tmp/cinemaabyss-task4-ghcr-dockerconfigjson.b64` (600, вне git). Сейчас namespace и Istio-ресурсов в кластере нет.
+
+### Итоговая C4-диаграмма (as-built)
+
+[SVG](./docs/c4/containers-final.svg) · [PNG](./docs/c4/containers-final.png) · [исходник C4-PlantUML](./docs/c4/containers-final.puml)
+
+![КиноБездна — C4, уровень 2 (контейнеры): итоговая реализация](./docs/c4/containers-final.png)
+
+Уровень контейнера (C4 L2) по фактической реализации после заданий 2–5: путь запроса NGINX Ingress → proxy-service → monolith / movies-service / events-service, PostgreSQL, Kafka и Zookeeper, Istio (istiod, Envoy sidecar’ы, DestinationRule circuit breaker), Fortio и CI/CD (GitHub Actions → GHCR). Диаграмма To-Be из задания 1 показывает целевую архитектуру, эта — фактически реализованный контур.
