@@ -214,7 +214,6 @@ python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
 #### Ограничения
 
 - Репозиторий чартов из задания отвечает 403 — использован `https://blob.istio.io/istio-release/charts`. `istio-ingressgateway` после установки `istiod` пересоздан (rev 2) и получил `proxyv2:1.32.2`; образ предварительно загружен через `minikube image load`.
-- `outlierDetection` выбрасывает единственный endpoint на 30 с после первого 5xx, поэтому большинство 503 — локальные ответы Envoy. В первом прогоне было `pending_total: 4`, `pending_overflow: 99`.
 - После сохранения отчёта и скриншотов выполнена очистка: `istioctl uninstall --purge -y`, удалены namespace `istio-system` и `cinemaabyss`, оставшиеся после purge 15 CRD/RBAC/webhook удалены явно. GHCR Secret был сверен с бэкапом `/tmp/cinemaabyss-task4-ghcr-dockerconfigjson.b64` (600, вне git). Сейчас namespace и Istio-ресурсов в кластере нет.
 
 ### Итоговая C4-диаграмма (as-built)
