@@ -215,11 +215,3 @@ python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
 
 - Репозиторий чартов из задания отвечает 403 — использован `https://blob.istio.io/istio-release/charts`. `istio-ingressgateway` после установки `istiod` пересоздан (rev 2) и получил `proxyv2:1.32.2`; образ предварительно загружен через `minikube image load`.
 - Очистка выполнена после сохранения отчёта и скриншотов: `istioctl uninstall --purge -y`, удалены namespace `istio-system` и `cinemaabyss`. Перед удалением GHCR Secret был сохранён в бэкап вне git.
-
-### Итоговая C4-диаграмма (as-built)
-
-[SVG](./docs/c4/containers-final.svg) · [PNG](./docs/c4/containers-final.png) · [исходник C4-PlantUML](./docs/c4/containers-final.puml)
-
-![КиноБездна — C4, уровень 2 (контейнеры): итоговая реализация](./docs/c4/containers-final.png)
-
-Уровень контейнера (C4 L2) по фактической реализации после заданий 2–5: путь запроса NGINX Ingress → proxy-service → monolith / movies-service / events-service, PostgreSQL, Kafka и Zookeeper, Istio (istiod, Envoy sidecar’ы, DestinationRule circuit breaker), Fortio и CI/CD (GitHub Actions → GHCR). Диаграмма To-Be из задания 1 показывает целевую архитектуру, эта — фактически реализованный контур.
