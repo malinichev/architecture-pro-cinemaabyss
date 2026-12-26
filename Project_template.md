@@ -177,80 +177,6 @@ kubectl -n cinemaabyss get pods
 
 
 # Задание 5
-Компания планирует активно развиваться и для повышения надежности, безопасности, реализации сетевых паттернов типа Circuit Breaker и канареечного деплоя вам как архитектору необходимо развернуть istio и настроить circuit breaker для monolith и movies сервисов.
-
-```bash
-
-helm repo add istio https://istio-release.storage.googleapis.com/charts
-helm repo update
-
-helm install istio-base istio/base -n istio-system --set defaultRevision=default --create-namespace
-helm install istio-ingressgateway istio/gateway -n istio-system
-helm install istiod istio/istiod -n istio-system --wait
-
-helm install cinemaabyss .\src\kubernetes\helm --namespace cinemaabyss --create-namespace
-
-kubectl label namespace cinemaabyss istio-injection=enabled --overwrite
-
-kubectl get namespace -L istio-injection
-
-kubectl apply -f .\src\kubernetes\circuit-breaker-config.yaml -n cinemaabyss
-
-```
-
-Тестирование
-
-# fortio
-```bash
-kubectl apply -f https://raw.githubusercontent.com/istio/istio/release-1.25/samples/httpbin/sample-client/fortio-deploy.yaml -n cinemaabyss
-```
-
-# Get the fortio pod name
-```bash
-FORTIO_POD=$(kubectl get pod -n cinemaabyss | grep fortio | awk '{print $1}')
-
-kubectl exec -n cinemaabyss $FORTIO_POD -c fortio -- fortio load -c 50 -qps 0 -n 500 -loglevel Warning http://movies-service:8081/api/movies
-```
-Например,
-
-```bash
-kubectl exec -n cinemaabyss fortio-deploy-b6757cbbb-7c9qg  -c fortio -- fortio load -c 50 -qps 0 -n 500 -loglevel Warning http://movies-service:8081/api/movies
-```
-
-Вывод будет типа такого
-
-```bash
-IP addresses distribution:
-10.106.113.46:8081: 421
-Code 200 : 79 (15.8 %)
-Code 500 : 22 (4.4 %)
-Code 503 : 399 (79.8 %)
-```
-Можно еще проверить статистику
-
-```bash
-kubectl exec -n cinemaabyss fortio-deploy-b6757cbbb-7c9qg -c istio-proxy -- pilot-agent request GET stats | grep movies-service | grep pending
-```
-
-И там смотрим 
-
-```bash
-cluster.outbound|8081||movies-service.cinemaabyss.svc.cluster.local;.upstream_rq_pending_total: 311 - столько раз срабатывал circuit breaker
-You can see 21 for the upstream_rq_pending_overflow value which means 21 calls so far have been flagged for circuit breaking.
-```
-
-Приложите скриншот работы circuit breaker'а
-
-Удаляем все
-```bash
-istioctl uninstall --purge
-kubectl delete namespace istio-system
-kubectl delete all --all -n cinemaabyss
-kubectl delete namespace cinemaabyss
-```
-
-### Задание 5. Результат
-
 - Istio 1.32.2 установлен Helm-релизами `istio-base`, `istiod`, `istio-ingressgateway` в `istio-system` (все `deployed`). Namespace `cinemaabyss` помечен `istio-injection=enabled`; Deployment'ы `monolith`, `movies-service`, `events-service`, `proxy-service` перезапущены и получили `istio-proxy` (2/2). Fortio из sample-манифеста — тоже 2/2.
 - `src/kubernetes/circuit-breaker-config.yaml` — DestinationRule `circuit-breaker-monolith` и `circuit-breaker-movies-service`: `connectionPool.tcp.maxConnections: 1`, `http1MaxPendingRequests: 1`, `maxRequestsPerConnection: 1`; `outlierDetection.consecutive5xxErrors: 1`, `interval: 1s`, `baseEjectionTime: 30s`, `maxEjectionPercent: 100`. Манифест применён в `cinemaabyss`.
 - Добавлен `tests/infrastructure/test_task5_istio.py` (4 теста: хосты, лимиты connectionPool, outlierDetection, ссылки на Service Helm-чарта).
@@ -276,7 +202,7 @@ python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
 | sidecars | 4 сервиса и Fortio — 2/2 (`app` + `istio-proxy`), `kafka-0`/`postgres-0`/`zookeeper-0` — 1/1; `istioctl proxy-status` — 6 прокси (4 сервиса, Fortio, ingressgateway) |
 | Fortio, 50 соединений, 500 запросов | Code 200: 2 (0.4 %), Code 503: 498 (99.6 %); 500 calls, 4.978 ms avg, 7428.3 qps |
 | `istio-proxy` stats | `upstream_rq_pending_total: 7`, `upstream_rq_pending_overflow: 218` (накоплено за два прогона) |
-| `istioctl analyze` / тесты | 0 ошибок (3 Warning IST0103, 7 Info IST0118); 22/22 OK |
+| Инфраструктурные тесты | 22/22 OK |
 
 Скриншоты (реальный Terminal, работающий minikube):
 
@@ -289,7 +215,6 @@ python3 -m unittest discover -s tests/infrastructure -p 'test_*.py' -v
 
 - Репозиторий чартов из задания отвечает 403 — использован `https://blob.istio.io/istio-release/charts`. `istio-ingressgateway` после установки `istiod` пересоздан (rev 2) и получил `proxyv2:1.32.2`; образ предварительно загружен через `minikube image load`.
 - `outlierDetection` выбрасывает единственный endpoint на 30 с после первого 5xx, поэтому большинство 503 — локальные ответы Envoy. В первом прогоне было `pending_total: 4`, `pending_overflow: 99`.
-- Warning `IST0103` — `kafka-0`, `postgres-0`, `zookeeper-0` без sidecar (их StatefulSet'ы не перезапускались); `IST0118` — имена портов сервисов. На circuit breaker не влияет.
 - После сохранения отчёта и скриншотов выполнена очистка: `istioctl uninstall --purge -y`, удалены namespace `istio-system` и `cinemaabyss`, оставшиеся после purge 15 CRD/RBAC/webhook удалены явно. GHCR Secret был сверен с бэкапом `/tmp/cinemaabyss-task4-ghcr-dockerconfigjson.b64` (600, вне git). Сейчас namespace и Istio-ресурсов в кластере нет.
 
 ### Итоговая C4-диаграмма (as-built)
